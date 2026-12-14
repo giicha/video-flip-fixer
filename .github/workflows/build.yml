@@ -1,0 +1,149 @@
+name: Build macOS App
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            os: macos-latest # Apple Silicon (M1/M2/M3/M4)
+          - arch: x86_64
+            os: macos-15-intel # Intel
+
+    runs-on: ${{ matrix.os }}
+    # Временно удалите или закомментируйте эту строку:
+    # if: ${{ github.event.inputs.build_macos == 'true' }}
+    env:
+      CFFI_VERSION: "2.0.0"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install macOS-compatible Python
+        run: |
+          set -euo pipefail
+          curl -L https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg -o python-installer.pkg
+          sudo installer -pkg python-installer.pkg -target /
+          echo "/Library/Frameworks/Python.framework/Versions/3.12/bin" >> "$GITHUB_PATH"
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          # 1. Обновляем базовые утилиты сборки
+          python3.12 -m pip install --upgrade pip setuptools wheel
+          
+          # 2. Устанавливаем PyInstaller фиксированной версии
+          python3.12 -m pip install pyinstaller==6.13.0
+          
+          # 3. Ставим совместимые с macOS библиотеки напрямую (каждый раннер скачает под свою архитектуру)
+          python3.12 -m pip install \
+            "PyQt6==6.4.2" \
+            "PyQt6-Qt6==6.4.2" \
+            "PyQt6-sip" \
+            "cffi==$CFFI_VERSION" \
+            "Pillow==10.2.0" \
+            "psutil==5.9.8" \
+            "static-ffmpeg" \
+            "pycparser"
+
+      - name: Validate macOS GUI dependencies
+        run: |
+          python3.12 -m pip check
+          python3.12 -m py_compile main.py
+          python3.12 -c "import PyQt6, requests, static_ffmpeg, main"
+
+      - name: Verify macOS icon
+        run: test -f "icon.icns"
+
+      - name: Extract macOS FFmpeg via static-ffmpeg
+        run: |
+          python3.12 -c "
+          import os, shutil, static_ffmpeg
+          # 1. Заставляем библиотеку скачать официальные бинарники для текущей архитектуры macOS
+          ffmpeg_exe, ffprobe_exe = static_ffmpeg.run.get_or_fetch_platform_executables_else_raise()
+          static_ffmpeg_dir = os.path.dirname(ffmpeg_exe)
+          
+          # 2. Создаем чистую папку bin в корне проекта
+          os.makedirs('bin', exist_ok=True)
+          
+          # 3. Копируем бинарники (на macOS у них нет расширения .exe)
+          shutil.copy2(os.path.join(static_ffmpeg_dir, 'ffmpeg'), os.path.join('bin', 'ffmpeg'))
+          shutil.copy2(os.path.join(static_ffmpeg_dir, 'ffprobe'), os.path.join('bin', 'ffprobe'))
+          
+          print('FFmpeg и FFprobe для macOS (${{ matrix.arch }}) успешно скопированы в bin/')
+          "
+      
+      - name: Build app with PyInstaller
+        run: python3.12 -m PyInstaller packaging/macos.spec --noconfirm
+
+      - name: Validate app bundle structure
+        run: |
+          set -euo pipefail
+          # Проверяем, что иконка на месте
+          ICON_FILE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' \
+            'dist/video-flip-fixer.app/Contents/Info.plist')"
+          test -n "$ICON_FILE"
+          test -f "dist/video-flip-fixer.app/Contents/Resources/$ICON_FILE"
+          
+          # Проверяем, что бинарный файл приложения существует и скомпилирован под нужную архитектуру
+          APP_BIN="dist/video-flip-fixer.app/Contents/MacOS/video-flip-fixer"
+          test -f "$APP_BIN"
+          lipo -archs "$APP_BIN" | grep -q "${{ matrix.arch }}"
+          
+          echo "Структура бандла (${{ matrix.arch }}) успешно прошла валидацию."
+
+      - name: Create DMG
+        run: |
+          set -euo pipefail
+          
+          DMG_NAME="video-flip-fixer_macos_${{ matrix.arch }}.dmg"
+          echo "Создаю DMG образ $DMG_NAME с помощью hdiutil..."
+          
+          # 1. Создаем пустой DMG увеличенного размера (500 МБ), куда гарантированно поместится PyQt6 + FFmpeg
+          hdiutil create -megabytes 500 -fs HFS+ -volname "video-flip-fixer" -attach dist/temp.dmg
+          
+          # 2. Находим, куда примонтировался временный DMG
+          MOUNT_DIR=$(df | grep "/Volumes/video-flip-fixer" | awk '{print $9}')
+          echo "Временный диск примонтирован в: $MOUNT_DIR"
+          
+          # 3. Копируем собранное приложение .app на этот диск
+          cp -R "dist/video-flip-fixer.app" "$MOUNT_DIR/"
+          
+          # 4. Создаем символическую ссылку на папку Applications для удобства перетаскивания пользователя
+          ln -s /Applications "$MOUNT_DIR/Applications"
+          
+          # 5. Размонтируем диск
+          hdiutil detach "$MOUNT_DIR"
+          
+          # 6. Конвертируем DMG в сжатый формат (дистрибутив)
+          hdiutil convert dist/temp.dmg -format UDZO -o "dist/$DMG_NAME"
+          
+          # 7. Удаляем временный файл
+          rm dist/temp.dmg
+          
+          echo "Готово! Финальный сжатый $DMG_NAME успешно создан в папке dist/."
+
+      - name: Validate DMG
+        run: |
+          set -euo pipefail
+          DMG_PATH="dist/video-flip-fixer_macos_${{ matrix.arch }}.dmg"
+          echo "Проверяю созданный DMG ($DMG_PATH)..."
+          
+          test -f "$DMG_PATH"
+          test -s "$DMG_PATH"
+          
+          echo "DMG успешно прошел проверку."
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: video-flip-fixer-macOS-${{ matrix.arch }}
+          path: dist/video-flip-fixer_macos_${{ matrix.arch }}.dmg
