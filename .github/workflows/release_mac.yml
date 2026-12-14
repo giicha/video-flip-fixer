@@ -1,0 +1,166 @@
+name: Build macOS App
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            os: macos-latest # Apple Silicon (M1/M2/M3/M4)
+          - arch: x86_64
+            os: macos-15-intel # Intel
+
+    runs-on: ${{ matrix.os }}
+    env:
+      CFFI_VERSION: "2.0.0"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install macOS-compatible Python
+        run: |
+          set -euo pipefail
+          curl -L https://python.org -o python-installer.pkg
+          sudo installer -pkg python-installer.pkg -target /
+          echo "/Library/Frameworks/Python.framework/Versions/3.12/bin" >> "$GITHUB_PATH"
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          # 1. Upgrade core build utilities
+          python3.12 -m pip install --upgrade pip setuptools wheel
+          
+          # 2. Install pinned version of PyInstaller
+          python3.12 -m pip install pyinstaller==6.13.0
+          
+          # 3. Install macOS-compatible packages directly (each runner downloads for its architecture)
+          python3.12 -m pip install \
+            "PyQt6==6.4.2" \
+            "PyQt6-Qt6==6.4.2" \
+            "PyQt6-sip" \
+            "cffi==$CFFI_VERSION" \
+            "Pillow==10.2.0" \
+            "psutil==5.9.8" \
+            "requests" \
+            "static-ffmpeg" \
+            "pycparser"
+
+      - name: Validate macOS GUI dependencies
+        run: |
+          python3.12 -m pip check
+          python3.12 -m py_compile main.py
+          python3.12 -c "import PyQt6, requests, static_ffmpeg, main"
+
+      - name: Verify macOS icon
+        run: test -f "icon.icns"
+
+      - name: Extract macOS FFmpeg via static-ffmpeg
+        run: |
+          python3.12 -c "
+          import os, shutil, static_ffmpeg
+          # 1. Fetch official binaries for the current macOS architecture
+          ffmpeg_exe, ffprobe_exe = static_ffmpeg.run.get_or_fetch_platform_executables_else_raise()
+          static_ffmpeg_dir = os.path.dirname(ffmpeg_exe)
+          
+          # 2. Create a clean bin directory in the project root
+          os.makedirs('bin', exist_ok=True)
+          
+          # 3. Copy binaries (macOS executables have no .exe extension)
+          shutil.copy2(os.path.join(static_ffmpeg_dir, 'ffmpeg'), os.path.join('bin', 'ffmpeg'))
+          shutil.copy2(os.path.join(static_ffmpeg_dir, 'ffprobe'), os.path.join('bin', 'ffprobe'))
+          
+          print('FFmpeg and FFprobe for macOS (${{ matrix.arch }}) successfully copied to bin/')
+          "
+      
+      - name: Build app with PyInstaller
+        run: python3.12 -m PyInstaller packaging/macos.spec --noconfirm
+
+      - name: Validate app bundle structure
+        run: |
+          set -euo pipefail
+          # Verify that the app icon is in place
+          ICON_FILE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' \
+            'dist/video-flip-fixer.app/Contents/Info.plist')"
+          test -n "$ICON_FILE"
+          test -f "dist/video-flip-fixer.app/Contents/Resources/$ICON_FILE"
+          
+          # Verify that the binary exists and is compiled for the target architecture
+          APP_BIN="dist/video-flip-fixer.app/Contents/MacOS/video-flip-fixer"
+          test -f "$APP_BIN"
+          lipo -archs "$APP_BIN" | grep -q "${{ matrix.arch }}"
+          
+          echo "App bundle structure (${{ matrix.arch }}) validated successfully."
+
+      - name: Create DMG
+        id: create_dmg
+        run: |
+          set -euo pipefail
+          
+          if [[ "${{ github.ref_name }}" == v* ]]; then
+            DMG_NAME="video-flip-fixer-${{ github.ref_name }}_macos_${{ matrix.arch }}.dmg"
+          else
+            DMG_NAME="video-flip-fixer_macos_${{ matrix.arch }}.dmg"
+          fi
+          
+          echo "dmg_name=$DMG_NAME" >> "$GITHUB_OUTPUT"
+          echo "Creating DMG image $DMG_NAME using hdiutil..."
+          
+          # 1. Create an empty oversized DMG (500 MB) to easily fit PyQt6 + FFmpeg
+          hdiutil create -megabytes 500 -fs HFS+ -volname "video-flip-fixer" -attach dist/temp.dmg
+          
+          # 2. Find the mount point of the temporary DMG
+          MOUNT_DIR=$(df | grep "/Volumes/video-flip-fixer" | awk '{print $9}')
+          echo "Temporary disk mounted at: $MOUNT_DIR"
+          
+          # 3. Copy the built .app bundle onto the disk image
+          cp -R "dist/video-flip-fixer.app" "$MOUNT_DIR/"
+          
+          # 4. Create a symlink to /Applications for drag-and-drop installation
+          ln -s /Applications "$MOUNT_DIR/Applications"
+          
+          # 5. Unmount the disk image
+          hdiutil detach "$MOUNT_DIR"
+          
+          # 6. Convert the temporary DMG into a compressed release image
+          hdiutil convert dist/temp.dmg -format UDZO -o "dist/$DMG_NAME"
+          
+          # 7. Remove the temporary DMG file
+          rm dist/temp.dmg
+          
+          echo "Done! Final compressed $DMG_NAME created in dist/."
+
+      - name: Validate DMG
+        run: |
+          set -euo pipefail
+          DMG_PATH="dist/${{ steps.create_dmg.outputs.dmg_name }}"
+          echo "Validating generated DMG ($DMG_PATH)..."
+          
+          test -f "$DMG_PATH"
+          test -s "$DMG_PATH"
+          
+          echo "DMG validation passed."
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: video-flip-fixer-macOS-${{ matrix.arch }}
+          path: dist/${{ steps.create_dmg.outputs.dmg_name }}
+
+      - name: Attach DMG to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/${{ steps.create_dmg.outputs.dmg_name }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

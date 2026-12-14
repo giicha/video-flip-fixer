@@ -1,4 +1,11 @@
-PyQt6
 requests
 static-ffmpeg
-pyinstaller
+
+# Windows dependencies
+PyQt6; sys_platform == "win32"
+pyinstaller; sys_platform == "win32"
+
+# macOS dependencies
+PyQt6==6.4.2; sys_platform == "darwin"
+PyQt6-Qt6==6.4.2; sys_platform == "darwin"
+PyQt6-sip; sys_platform == "darwin"
