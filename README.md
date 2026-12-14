@@ -24,22 +24,35 @@ It uses an advanced **Web Deployment / Bundled Hybrid Architecture** powered by 
 
 ## Key Features
 
-- ** 100% Lossless & Instant:** Resets hidden rotation metadata flags (0°) while perfectly copying original video and audio streams (`-c copy`). Processing a 500MB file takes less than 0.5 seconds.
-- ** Zero-Dependency Executable:** Bundles full-production `ffmpeg` and `ffprobe` binaries internally within a single, portable Windows `.exe` application via cloud automation.
-- ** Robust Offline Capability:** Once compiled or deployed, the application operates in a completely isolated air-gapped environment. It never makes stealthy update checks or network calls during runtime.
-- ** Professional Camera Support:** Enhanced block-by-block streaming metadata parser securely resolves complex or non-standard index definitions (`moov` / `tkhd` atoms) found at the very end of heavy cinema files (Sony, RED, ARRI, iPhone 15 Pro+ ProRES).
-- ** Automated CI/CD Releases:** Fully integrated with GitHub Actions. Pushing a version tag automatically compiles, signs, and attaches the release asset to your repository.
+- **100% Lossless & Instant:** Resets hidden rotation metadata flags (0°) while perfectly copying original video and audio streams (`-c copy`). Processing a 500MB file takes less than 0.5 seconds.
+- **Cross-Platform & Zero-Dependency:** Bundles full-production `ffmpeg` and `ffprobe` binaries internally within standalone builds for **Windows** (`.exe`) and **macOS** (native `.dmg` installers for both Apple Silicon and Intel).
+- **Robust Offline Capability:** Once compiled or deployed, the application operates in a completely isolated air-gapped environment. It never makes stealthy update checks or network calls during runtime.
+- **Professional Camera Support:** Enhanced block-by-block streaming metadata parser securely resolves complex or non-standard index definitions (`moov` / `tkhd` atoms) found at the very end of heavy cinema files (Sony, RED, ARRI, iPhone 15 Pro+ ProRes).
+- **Automated Multi-OS CI/CD Releases:** Fully integrated with GitHub Actions. Pushing a version tag automatically compiles and attaches release assets for Windows and macOS (`arm64` & `x86_64`) to your repository.
+
+## Download & Installation
+
+Pre-built standalone releases are available on the **Releases** page:
+
+- **Windows (x64):** Download `video-flip-fixer-vX.X.X.exe` and run it directly — no installation required.
+- **macOS (Apple Silicon — M1/M2/M3/M4):** Download `video-flip-fixer-vX.X.X_macos_arm64.dmg`, open it, and drag the app into **Applications**.
+- **macOS (Intel):** Download `video-flip-fixer-vX.X.X_macos_x86_64.dmg`, open it, and drag the app into **Applications**.
+
+> **macOS First Launch Note:** Because the macOS builds are unsigned, Gatekeeper may block the first launch. Right-click (or `Control`-click) `video-flip-fixer.app` in **Applications**, choose **Open**, and confirm, or remove the quarantine attribute via Terminal:
+> ```bash
+> xattr -cr /Applications/video-flip-fixer.app
+> ```
 
 ## Core Component Architectures
 
-### 1. Graphical Interface (main.py)
-Implements an asynchronous PyQt6 thread workflow (`QThread`). Heavy operations (file IO execution, metadata extraction, structural cloning) are completely decoupled from the main thread, keeping the GUI smoothly responsive and preventing accidental OS freezes during batch operations.
+### 1. Graphical Interface (`main.py`)
+Implements an asynchronous PyQt6 thread workflow (`QThread`). Heavy operations (file I/O execution, metadata extraction, structural cloning) are completely decoupled from the main thread, keeping the GUI smoothly responsive and preventing accidental OS freezes during batch operations.
 
-### 2. Video Processing Engine (core.py)
-Bypasses restrictive wrapper abstractions by executing clean, low-level `subprocess` operations with `CREATE_NO_WINDOW` flags to suppress console popups. It dynamically maps execution directories using `sys._MEIPASS` when frozen inside a virtual boot sandbox environment.
+### 2. Cross-Platform Video Processing Engine (`core.py`)
+Bypasses restrictive wrapper abstractions by executing clean, low-level `subprocess` operations (applying `CREATE_NO_WINDOW` on Windows to suppress console popups). It dynamically resolves bundled binary paths across platforms using `sys._MEIPASS` and `sys.executable`.
 
-### 3. Cloud Packaging Specification (build_release.py)
-Automates the local discovery of absolute module environment paths on virtual hosts. It structures the output parameters of PyInstaller using the `--add-data` protocol, mapping compiled binary payloads directly into an internal standalone application subfolder named `bin/`.
+### 3. Cloud Packaging Specifications (`build_release.py` & `packaging/macos.spec`)
+Automates the discovery of platform-specific `ffmpeg` and `ffprobe` binaries and embeds them directly into the standalone Windows `.exe` and macOS `.app` bundle inside an internal `bin/` directory.
 
 ## Local Development & Setup
 
@@ -47,32 +60,33 @@ To run the project locally from source using Visual Studio Code, follow these en
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com
+   git clone https://github.com<your-username>/video-flip-fixer.git
    cd video-flip-fixer
    ```
 
 2. **Install Python environment dependencies:**
    ```bash
-   pip install PyQt6 requests static-ffmpeg pyinstaller
+   pip install -r requirements.txt
    ```
+   *(Or install manually: `pip install PyQt6 static-ffmpeg pyinstaller` on Windows, or `pip install PyQt6==6.4.2 PyQt6-Qt6==6.4.2 PyQt6-sip static-ffmpeg pyinstaller==6.13.0` on macOS).*
 
 3. **Verify engine integrity:**
    Run the main entry script directly from your terminal:
    ```bash
    python main.py
    ```
-   *Note: On your first local launch, `static-ffmpeg` will securely stream verified, official production binaries into your Python site-packages environment layout.*
+   *Note: On your first local launch, `static-ffmpeg` will securely fetch verified, official production binaries for your OS.*
 
 ## CI/CD Deployment via GitHub Actions
 
-The compilation process is fully handled in the cloud using Microsoft Windows Runners. You never need to manually pack your files or risk local character mapping (`CP1252` vs `UTF-8`) compilation crashes.
+The compilation process is fully handled in the cloud using GitHub-hosted Windows and macOS runners (`windows-latest`, `macos-latest` for `arm64`, and `macos-15-intel` for `x86_64`).
 
-To release a new version with an automated version-tagged executable (e.g., `video-flip-fixer-v1.0.0.exe`):
+To release a new version with automated platform builds (`video-flip-fixer-v1.0.0.exe`, `video-flip-fixer-v1.0.0_macos_arm64.dmg`, and `video-flip-fixer-v1.0.0_macos_x86_64.dmg`):
 
 1. **Commit and push your clean workspace changes:**
    ```bash
    git add .
-   git commit -m "Release stable production core build"
+   git commit -m "Release stable cross-platform build"
    git push origin main
    ```
 
@@ -82,42 +96,45 @@ To release a new version with an automated version-tagged executable (e.g., `vid
    git push origin v1.0.0
    ```
 
-3. **Monitor Cloud Pipeline:**
-   Navigate to the **Actions** tab on your GitHub repository page. The automated runner will spin up a fresh Windows environment, resolve execution configurations, compile the single binary payload via PyInstaller, and attach the portable application to a freshly minted **GitHub Release** page automatically.
+3. **Monitor Cloud Pipelines:**
+   Navigate to the **Actions** tab on your GitHub repository page. The automated workflows will spin up Windows and macOS runners in parallel, validate bundle structures, package the installers, and attach all three binaries to a single **GitHub Release** automatically.
 
 ## Technical Specifications
 
-- **UI Framework:** PyQt6 (Qt 6.x)
+- **UI Framework:** PyQt6 (Qt 6.x; pinned to `6.4.2` on macOS for broad Apple Silicon & Intel compatibility)
 - **Binary Stream Core:** FFmpeg / FFprobe (Full Essentials Build Layer)
-- **Compilation Engine:** PyInstaller 6.x+ (Configured with custom system stream interceptors to block windowed environment crashes)
-- **Target OS Deployment:** Windows 10 / 11 (Architecture target x64)
+- **Compilation Engine:** PyInstaller 6.x+
+- **Target OS Deployment:**
+  - Windows 10 / 11 (`x64`)
+  - macOS (`arm64` Apple Silicon & `x86_64` Intel)
 - **Metadata Target:** `tkhd` atom display transformation matrix coordinates (Resetting translation maps to uniform identity grids)
 
-## FFmpeg method explanation
+## FFmpeg Method Explanation
 
-FFmpeg allows reset or remove the display rotation metadata of a video file without re-encoding the video and audio streams via the command line using the following command:
+FFmpeg allows resetting or removing the display rotation metadata of a video file without re-encoding the video and audio streams via the command line using the following command:
 
-   ```bash
-   ffmpeg -display_rotation 0 -i input.mp4 -c copy output.mp4
-   ```
+```bash
+ffmpeg -display_rotation 0 -i input.mp4 -c copy output.mp4
+```
+
 Here is the breakdown of how each part of the command works:
-- **-display_rotation 0**: This option sets the rotation metadata in the output file to 0 degrees. It is placed before the input file to modify how the input is processed or flagged. This is commonly used to fix videos that play sideways or upside down due to incorrect camera orientation tags (e.g., from smartphones).
-- **-i input.mp4**: Specifies the path to the input video file (input.mp4).
-- **-c copy**: Chooses the copy stream codec. Instead of decoding and re-encoding the video and audio tracks, ffmpeg simply copies the data packets directly. This makes the process extremely fast and ensures zero loss in quality.
-- **output.mp4**: Specifies the name of the new, modified output file.
+- **`-display_rotation 0`**: Sets the rotation metadata in the output file to 0 degrees. Placed before the input file to override how the input orientation is interpreted. Commonly used to fix videos that play sideways or upside down due to camera orientation tags.
+- **`-i input.mp4`**: Specifies the path to the input video file.
+- **`-c copy`**: Chooses the stream copy mode. Instead of decoding and re-encoding the video and audio tracks, FFmpeg copies the data packets directly, ensuring maximum speed and zero quality loss.
+- **`output.mp4`**: Specifies the name of the modified output file.
 
-or in the batch case
+Or for batch processing on Windows:
 
-   ```bash
-   @echo on
-   set in=in
-   set out=out
-   for %%i in (%in%\*.*) do (
-	    echo "%%i"
-	    echo "%out%\%%~ni.*"
-	    ffmpeg -display_rotation 0 -i "%%i" -c copy "%out%\%%~ni.mp4"
-    )
-   ```
+```bat
+@echo on
+set in=in
+set out=out
+for %%i in (%in%\*.*) do (
+    echo "%%i"
+    echo "%out%\%%~ni.*"
+    ffmpeg -display_rotation 0 -i "%%i" -c copy "%out%\%%~ni.mp4"
+)
+```
 ## License
 
 This repository is distributed under the terms of the **MIT License**. You are free to copy, modify, distribute, or use this extension setup commercially, provided the original author credits remain intact. See the `LICENSE` file for details.
